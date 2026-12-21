@@ -1,0 +1,32 @@
+\begin{table}[t]
+\centering
+\caption{\lara{} labels with other classifiers from the base paper (per-packet $F_1^{\text{macro}}$, \%,
+mean over 3 folds, seed 0). SVM uses bit features, the others byte features.}
+\label{tab:models}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llcccc}
+\toprule
+Model & Scenario & Naive & Shift 450 & Oracle & \lara{} \\
+\midrule
+\multirow{4}{*}{DT} & L1 Paper & 28.0 & 88.6 & 88.4 & \textbf{100.0} \\
+ & L3 Ex-Gauss & 22.2 & 49.3 & 42.8 & \textbf{99.7} \\
+ & L5 Multi-obs & 22.8 & 47.0 & 46.9 & \textbf{99.6} \\
+ & N+L1 & 22.7 & 79.0 & 78.8 & \textbf{97.2} \\
+\midrule
+\multirow{4}{*}{RF} & L1 Paper & 25.3 & 97.7 & 97.6 & \textbf{100.0} \\
+ & L3 Ex-Gauss & 18.3 & 52.4 & 41.6 & \textbf{100.0} \\
+ & L5 Multi-obs & 18.2 & 46.5 & 49.6 & \textbf{100.0} \\
+ & N+L1 & 19.6 & 94.4 & 94.2 & \textbf{99.8} \\
+\midrule
+\multirow{4}{*}{SVM} & L1 Paper & 59.1 & 82.4 & 82.4 & \textbf{95.2} \\
+ & L3 Ex-Gauss & 55.9 & 77.3 & 65.3 & \textbf{95.8} \\
+ & L5 Multi-obs & 50.9 & 68.1 & 71.5 & \textbf{95.5} \\
+ & N+L1 & 54.1 & 81.8 & 81.7 & \textbf{94.4} \\
+\midrule
+\multirow{4}{*}{KNN} & L1 Paper & 23.6 & 70.7 & 70.8 & \textbf{75.6} \\
+ & L3 Ex-Gauss & 15.8 & 35.3 & 29.4 & \textbf{75.7} \\
+ & L5 Multi-obs & 25.0 & 35.8 & 28.2 & \textbf{75.4} \\
+ & N+L1 & 17.5 & 68.8 & 68.8 & \textbf{75.8} \\
+\bottomrule
+\end{tabular}
+\end{table}

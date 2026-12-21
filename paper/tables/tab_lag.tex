@@ -1,0 +1,20 @@
+\begin{table}[t]
+\centering
+\caption{Observer lag recovered by \lara{} (true / estimated, ms, mean over 9 runs) and the share of log
+entries it kept (the rest were abstained on).}
+\label{tab:lag}
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+Scenario & Median & Mean & Std & Kept (\%) \\
+\midrule
+L1 Paper & 450 / 450 & 450 / 450 & 30 / 30 & 100.0 \\
+L2 High-var & 450 / 450 & 451 / 451 & 150 / 151 & 98.5 \\
+L3 Ex-Gauss & 529 / 528 & 600 / 596 & 255 / 245 & 98.1 \\
+L4 Slow & 900 / 901 & 900 / 901 & 60 / 59 & 100.0 \\
+L5 Multi-obs & 578 / 578 & 593 / 595 & 186 / 185 & 96.2 \\
+N+L1 & 450 / 451 & 450 / 461 & 30 / 118 & 92.5 \\
+N+L3 & 529 / 527 & 601 / 602 & 256 / 262 & 91.9 \\
+\bottomrule
+\end{tabular}
+\end{table}

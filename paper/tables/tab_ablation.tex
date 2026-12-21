@@ -1,0 +1,24 @@
+\begin{table}[t]
+\centering
+\caption{Ablations (XGBoost, 3 folds, seed 0): test per-packet $F_1^{\text{macro}}$ (\%) and, in
+parentheses, training-label $F_1^{\text{macro}}$ (\%).}
+\label{tab:ablation}
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lccc}
+\toprule
+Variant & L3 Ex-Gauss & L5 Multi-obs & N+L1 \\
+\midrule
+\lara{} (full) & 99.9 (100) & 99.9 (99) & 98.9 (94) \\
+raw posteriors, no lift & 44.0 (44) & 44.3 (44) & 43.8 (42) \\
+uniform lag prior (no $\hat\pi$) & 99.9 (100) & 99.9 (99) & 98.7 (94) \\
+in-sample posteriors & 99.9 (100) & 99.9 (99) & 97.9 (88) \\
+no abstention & 99.9 (99) & 99.9 (98) & 99.1 (77) \\
+one E-step only & 99.9 (99) & 99.9 (99) & 98.6 (91) \\
+\midrule
+$d_{\max}=1.0$\,s & 99.2 (96) & 99.7 (98) & 98.7 (94) \\
+$d_{\max}=1.5$\,s & 99.8 (99) & 99.9 (99) & 98.9 (94) \\
+$d_{\max}=3.0$\,s & 100.0 (98) & 99.9 (97) & 90.0 (86) \\
+$d_{\max}=4.0$\,s & 86.8 (90) & 89.5 (89) & 85.8 (83) \\
+\bottomrule
+\end{tabular}
+\end{table}

@@ -1,0 +1,64 @@
+{
+  "base_epoch": 1709287200.0,
+  "duration_min": 131.0,
+  "sessions": [
+    {
+      "name": "patrol",
+      "start_s": 0.0,
+      "end_s": 1440.0
+    },
+    {
+      "name": "combat",
+      "start_s": 1440.0,
+      "end_s": 3000.0
+    },
+    {
+      "name": "exploration",
+      "start_s": 3000.0,
+      "end_s": 4800.0
+    },
+    {
+      "name": "escort",
+      "start_s": 4800.0,
+      "end_s": 6300.0
+    },
+    {
+      "name": "siege",
+      "start_s": 6300.0,
+      "end_s": 7860.0
+    }
+  ],
+  "n_client_packets": 50011,
+  "n_server_packets": 58945,
+  "event_counts": {
+    "No Event": 28300,
+    "Slow Speed": 340,
+    "Fast Speed": 280,
+    "Start Warp": 13204,
+    "Stop Warp": 1088,
+    "Steer Left": 3275,
+    "Steer Right": 3250,
+    "Load Torpedo": 145,
+    "Fire Torpedo": 129
+  },
+  "instance_rate_per_min": {
+    "Slow Speed": 2.595419847328244,
+    "Fast Speed": 2.1374045801526718,
+    "Start Warp": 100.79389312977099,
+    "Stop Warp": 8.305343511450381,
+    "Steer Left": 25.0,
+    "Steer Right": 24.80916030534351,
+    "Load Torpedo": 1.1068702290076335,
+    "Fire Torpedo": 0.9847328244274809
+  },
+  "paper_instance_rate_per_min": {
+    "Slow Speed": 2.4,
+    "Fast Speed": 2.3,
+    "Start Warp": 94.5,
+    "Stop Warp": 8.1,
+    "Steer Left": 24.9,
+    "Steer Right": 26.3,
+    "Load Torpedo": 1.2,
+    "Fire Torpedo": 1.1
+  }
+}

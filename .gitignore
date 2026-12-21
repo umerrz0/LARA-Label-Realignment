@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+logs/
+*.log
+.env*
+*.pcap
+data/raw/generator_truth.csv
+paper/*.aux
+paper/*.out
+results/smoke.csv
+.DS_Store
+.idea/
+.vscode/

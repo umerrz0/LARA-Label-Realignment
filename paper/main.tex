@@ -1,0 +1,551 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{algorithm}
+\usepackage{algpseudocode}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,calc}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{../figures/}}
+\newcommand{\lara}{\textsc{Lara}}
+\definecolor{lara}{HTML}{2A78D6}
+\definecolor{inkb}{HTML}{52514E}
+
+\begin{document}
+
+\title{Lag-Aware Label Re-Alignment for Robust\\ Packet-Level Event Detection from Network Data}
+
+\author{\IEEEauthorblockN{Muhammad Umer}
+\IEEEauthorblockA{
+\textit{Department of Artificial Intelligence}\\
+\textit{FAST NUCES}\\
+{Islamabad, Pakistan}}
+\and
+\IEEEauthorblockN{Maaz Bilal}
+\IEEEauthorblockA{
+\textit{Department of Artificial Intelligence}\\
+\textit{FAST NUCES}\\
+{Islamabad, Pakistan}}
+}
+
+\maketitle
+
+\begin{abstract}
+Rodda et al.\ showed that machine-learning models can detect system events from the payloads of industrial network traffic, using an event log written by a human observer as
+training labels. They also found that the observer's reaction-time lag is the most damaging annotation
+error, and tolerated it by classifying windows of packets. Our Phase~1 reproduction confirmed this: under lag, macro-$F_1$ fell from about $100\,\%$ to at most $60.1\,\%$ per packet and
+$52.6\,\%$ per window. We argue that lag should be undone rather than tolerated, and propose \lara{}
+(Lag-Aware Label Re-Alignment). \lara{} treats every log entry as a bag of candidate packets that arrived up to
+two seconds earlier, and alternates between assigning entries to packets and refitting the classifier and
+a non-parametric lag density, with out-of-fold posteriors, prior-normalised scores for rare events,
+one-to-one assignment and abstention on unsupported entries. It needs only an upper bound on the delay.
+On a byte-exact synthetic Artemis capture, under the base paper's lag model and six harder scenarios
+(high-variance, ex-Gaussian, slow, multi-observer, and lag combined with mislabelling), XGBoost trained
+on \lara{} labels reaches $98.9$--$100.0\,\%$ per-packet macro-$F_1$, against $13.7$--$22.7\,\%$ for the
+base paper's join and $18.6$--$97.0\,\%$ for shift corrections, including one told the true mean lag. It also beats the base paper's window remedy ($99$--$100\,\%$ vs.\
+$60$--$76\,\%$), recovers the observer's lag distribution, and helps every classifier we tested. Synthetic data may overstate the absolute gains.
+\end{abstract}
+
+\begin{IEEEkeywords}
+event detection, deep packet inspection, label noise, annotation lag, multiple-instance learning, industrial control systems
+\end{IEEEkeywords}
+
+\section{Introduction}
+Security analysts need to know what an industrial control system (ICS) is \emph{doing}, not only which
+protocols it speaks. Rodda et al.~\cite{rodda2024} recently posed the task of \emph{event detection} from
+network data: a model reads the application-layer payload of each packet and reports which of a set of
+predetermined, physically observable events (for example ``open valve'' or ``start pump'') it carries.
+Because the protocols of ICS devices are often proprietary, the training labels cannot come from a
+protocol dissector; instead, an observer watches the system and writes an event log, which is then joined
+to a simultaneous network capture.
+
+Human observers make two kinds of mistakes: they mislabel events, and they record them late. The base
+paper shows that classical models shrug off mislabelling (gradient-boosted trees keep
+$F_1^{\text{macro}}=99.0\,\%$) but collapse under reaction-time lag: the best single-packet model drops to
+$86.8\,\%$, and the authors fall back on classifying whole \emph{windows} of packets, reaching $83.6\,\%$
+with XGBoost and $92.1\,\%$ with a 1D-CNN-LSTM~\cite{rodda2024}. Our Phase~1 re-implementation on a
+byte-exact synthetic Artemis capture found the same pattern, but much more severely: under lag the best
+per-packet, classical-window and deep-window models reached only $60.1\,\%$, $52.6\,\%$ and $45.8\,\%$,
+compared with $\approx 100\,\%$ with perfect labels. Lag, not model capacity, is the bottleneck.
+
+The base paper treats lag as label noise to be tolerated. We argue it should be \emph{undone}. A logged
+event at time $\tau$ was caused by one of the few packets that arrived shortly before $\tau$; which one is
+unknown, but the classifier itself can tell us, because the packets that carry a given event share
+structure that unrelated packets lack. This is a multiple-instance learning (MIL) problem with a temporal
+prior, and it can be solved by alternating between aligning labels and retraining.
+
+\textbf{Contributions.} (1) We identify observer lag as the dominant failure mode of payload-based event
+detection and formulate label alignment as latent-variable MIL with an unknown reaction-time density.
+(2) We propose \lara{} (Lag-Aware Label Re-Alignment), a model-agnostic hard-EM procedure with out-of-fold
+posteriors, prior-normalised (lift) scoring for rare events, one-to-one assignment, abstention on
+unsupported log entries, and a non-parametric lag density learned from unambiguous matches. \lara{} needs
+only an upper bound on the reaction delay. (3) We evaluate \lara{} under the base paper's lag model and
+six harder, more realistic annotation scenarios (high-variance, heavy-tailed, slow, multi-observer, and
+lag combined with mislabelling), against the base paper's join, two shift-correction baselines (one of
+which is given the true mean lag), and the base paper's window remedy, with five classifiers and
+ablations. (4) We release the alignment code, experiment records and plotting scripts.
+
+\section{Related Work}
+\textbf{Payload-based traffic analysis.} Deep packet inspection with ML has been used for protocol and
+application identification~\cite{wang2015,lotfollahi2020} and for intrusion
+detection~\cite{arp2022}. Rodda et al.~\cite{rodda2024} are, to our knowledge, the first to detect
+system-level \emph{events} from payloads; they study label noise and lag but handle lag only through
+windowed classification. We keep their task, data pipeline and models, and change how the training labels
+are produced.
+
+\textbf{Learning with noisy labels.} Classification under label noise is surveyed
+in~\cite{frenay2014,song2023}; representative remedies are sample selection such as
+co-teaching~\cite{han2018} and confident learning~\cite{northcutt2021}, which prunes examples whose
+given label disagrees with out-of-fold predictions. These methods assume that each example has a (possibly
+wrong) label of its own. Under lag the problem is different: the label is correct, but it is attached to
+the wrong example, so noise-robust losses cannot recover the right packet.
+
+\textbf{Multiple-instance learning and latent alignment.} In MIL~\cite{dietterich1997,carbonneau2018},
+labels are given for bags of instances. mi-SVM~\cite{andrews2002} alternates between imputing instance
+labels inside positive bags and retraining, and MILBoost~\cite{viola2005} brings MIL to boosting. These
+are instances of EM~\cite{dempster1977}. Latent alignment between a label sequence and an input sequence
+is also central to speech recognition, where CTC~\cite{graves2006} marginalises over alignments. \lara{}
+belongs to this family, but adds what the event-detection setting requires: an explicit, learned
+reaction-time prior, one-to-one assignment between log entries and packets, prior-normalised scores for
+classes whose frequencies differ by nearly two orders of magnitude, and abstention for spurious log entries.
+
+\textbf{Temporal label noise.} Time-series work has studied labels whose noise varies over
+time~\cite{nagaraj2024}, label noise corrected with time warping (CTW~\cite{ma2023}), human biases
+such as rounding in temporal annotations~\cite{yamagata2023}, and misaligned targets in
+sequence-to-sequence regression~\cite{hong2026}. Human reaction times are right-skewed and are often
+modelled with an ex-Gaussian distribution~\cite{ratcliff1979,tejo2019}. None of these works addresses
+packet-level event detection, where the inputs are discrete, irregularly timed packets and an event is
+carried by exactly one of them.
+
+\textbf{Gap.} Prior work on event detection from network data either assumes perfectly timed labels or
+tolerates lag by coarsening the prediction to windows~\cite{rodda2024}. No method recovers the packet
+that carried a lagged event, estimates the observer's lag, or has been tested on lag distributions other
+than a narrow Gaussian. This is the gap we address.
+
+\section{Research Gap and Problem Formulation}
+\subsection{Evidence for the gap}
+Table~\ref{tab:gap} summarises the base paper's lagged results and our Phase~1 reproduction. In both,
+lag costs far more than mislabelling. The base paper's own diagnosis is instructive: after lag,
+``previously highly performing tree- and forest-building algorithms now only accurately detect a small
+subset of the most common events''~\cite{rodda2024}. In our data, the base paper's join attaches only $39\,\%$ of L1-lagged events to the right packet (Section~\ref{sec:results}), because the
+$450$\,ms reaction time spans several inter-packet gaps (median gap $87$\,ms). The window remedy
+tolerates this error but cannot remove it, and it pays with temporal resolution and a much larger input.
+
+\begin{table}[t]
+\centering
+\caption{Best $F_1^{\text{macro}}$ (\%) reported by the base paper (authors' Artemis data) and in our
+Phase~1 reproduction (synthetic Artemis replica). Lag is by far the most damaging error.}
+\label{tab:gap}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{lll}
+\toprule
+Setting & Base paper~\cite{rodda2024} & Phase 1 (ours) \\
+\midrule
+Perfect, per packet & 99.9 (DT byte) & 100.0 (XGB byte) \\
+Mislabelled, per packet & 99.0 (XGB byte) & 99.7 (RF byte) \\
+Lagged, per packet & 86.8 (SVM bit) & 60.1 (SVM bit) \\
+Lag, window, classical & 83.6 (XGB bit) & 52.6 (XGB bit) \\
+Lag, window, deep & 92.1 (1DCNN-LSTM) & 45.8 (1DCNN32) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Problem formulation}
+Let a training capture contain packets $i=1,\dots,n$ with arrival times $t_1\le\dots\le t_n$ and payload
+features $x_i$. Each packet has an unknown true class $y_i\in\{0,1,\dots,K\}$ ($0$ = no event, $K=8$
+events). The observer produces a log $\mathcal{L}=\{(\tau_j,e_j)\}_{j=1}^m$. For a correct entry,
+$e_j=y_{p(j)}$ for an unknown packet $p(j)$ and $\tau_j=t_{p(j)}+d_j$ with a reaction delay
+$d_j\sim\pi$, where $\pi$ is unknown but supported on $[0,d_{\max}]$. Some entries are wrong (missed,
+confused or invented events). The goal is a packet classifier $f(x)\approx p(y\mid x)$ that is accurate on
+\emph{future} traffic with true labels. The base paper sets $\hat p(j)=\max\{i: t_i\le\tau_j\}$; we
+instead treat $C_j=\{i: \tau_j-d_{\max}\le t_i\le\tau_j\}$ as a bag that contains $p(j)$ and infer
+$p(j)$ and $\pi$ jointly with $f$.
+
+\section{Methodology: \lara{}}
+\label{sec:method}
+Fig.~\ref{fig:method} gives an overview and Algorithm~\ref{alg:lara} the procedure.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[font=\scriptsize, node distance=0.32cm and 0.3cm,
+  box/.style={draw=inkb, rounded corners=2pt, align=flush center, inner sep=3pt, fill=white, text width=3.45cm},
+  hl/.style={box, draw=lara, very thick, minimum height=1.6cm},
+  arr/.style={-{Stealth[length=1.6mm]}, inkb, thick}]
+\node[box] (log) {Observer log $(\tau_j, e_j)$\\lagged, possibly mislabelled};
+\node[box, right=of log] (cap) {Network capture\\packets $(t_i, x_i)$};
+\node[box, text width=7.2cm, below=of $(log.south)!0.5!(cap.south)$] (bag)
+  {\textbf{Candidate bags}: $C_j$ = packets in $[\tau_j-d_{\max},\,\tau_j]$;\\ soft initial labels $w_{ji}=1/|C_j|$};
+\node[hl, text width=3.05cm, below=0.45cm of bag.south west, anchor=north west] (e)
+  {\textbf{E-step}: score $\log\frac{p_f(e_j\mid x_i)}{\hat\rho(e_j)}+\log\hat\pi(\tau_j-t_i)$;\\
+   one-to-one assignment;\\abstain if lift $<\lambda$};
+\node[hl, text width=3.05cm, below=0.45cm of bag.south east, anchor=north east] (m)
+  {\textbf{M-step}: refit $f$\\(out-of-fold, 2 blocks);\\re-estimate $\hat\pi$ from\\unambiguous matches};
+\node[box, text width=7.2cm, below=0.45cm of $(e.south)!0.5!(m.south)$] (out)
+  {Re-aligned packet labels $\hat y$ $\rightarrow$ train any classifier \quad$\cdot$\quad lag estimate $\hat\pi$};
+\draw[arr] (log) -- (log|-bag.north);
+\draw[arr] (cap) -- (cap|-bag.north);
+\draw[arr] (e|-bag.south) -- (e.north);
+\draw[arr] ([yshift=1.2mm]e.east) -- ([yshift=1.2mm]m.west);
+\draw[arr] ([yshift=-1.2mm]m.west) -- node[below=1pt, font=\tiny, inkb, align=center]{repeat\\$T$ times} ([yshift=-1.2mm]e.east);
+\draw[arr] (e.south) -- (e|-out.north);
+\end{tikzpicture}
+\caption{\lara{} turns each lagged log entry into a bag of candidate packets and alternates between
+assigning entries to packets and refitting the packet classifier and the lag density.}
+\label{fig:method}
+\end{figure}
+
+\textbf{Candidate bags.} For every entry $j$, $C_j$ holds the training packets that arrived in the
+$d_{\max}$ seconds before $\tau_j$ (we use $d_{\max}=2$\,s, generous for human reaction
+times~\cite{ratcliff1979}, in every experiment). Bags of frequent events overlap heavily: with
+$\approx 100$ \emph{Start Warp} events per minute in our data, a 2-s bag contains about $13$ packets, three of which
+are typically genuine \emph{Start Warp} packets belonging to other entries.
+
+\textbf{Initialisation.} Each candidate $i\in C_j$ receives class $e_j$ with weight $1/|C_j|$, and every
+packet receives class $0$ with the remaining weight $\max(0, 1-\sum_j w_{ji})$. A weighted classifier fit
+on these soft labels already ranks true event packets above unrelated ones, because a packet that carries
+event $e$ appears in $e$-bags more often than its share of bag membership would predict.
+
+\textbf{E-step.} For every candidate pair we compute
+\begin{equation}
+s_{ji}=\log\frac{p_f(e_j\mid x_i)}{\hat\rho(e_j)}+\log\hat\pi(\tau_j-t_i),
+\label{eq:score}
+\end{equation}
+where $\hat\rho(e)$ is the number of log entries of class $e$ per training packet, i.e.\ the empirical
+prior of $e$ among packets. Dividing by the prior (a \emph{lift})
+accounts for imbalance: event rates differ by nearly two orders of magnitude (Table~\ref{tab:scen}), and raw posteriors
+for rare events are too small to compete with frequent ones for a shared packet or to pass a threshold
+(Section~\ref{sec:ablation}). Pairs are then assigned greedily in order of decreasing $s_{ji}$, with each
+entry and each packet used at most once. An entry is \emph{dropped} if its assigned lift is below
+$\lambda=2$: under correct alignment the true packet should be far more likely to carry $e_j$ than an
+average packet, so a weak best match indicates a missed, confused or invented log entry. The assigned
+packets receive their entry's class; all other packets become class $0$.
+
+\textbf{M-step.} The classifier is refitted on the hard labels. The posteriors used in the next E-step
+are \emph{out-of-fold}: the training capture is split into $B=2$ contiguous blocks, and each block is
+scored by a model fit on the other. A flexible model scored on its own training data tends to reproduce
+the labels it was given, including wrong ones, which stalls the EM loop. The lag density
+$\hat\pi$ is re-estimated as a smoothed histogram ($25$-ms bins, Gaussian kernel of two bins, $2\,\%$
+uniform floor) of the residuals $\tau_j-t_{a(j)}$, using only \emph{unambiguous} entries, those whose
+best candidate's lift exceeds the runner-up's by a factor of two. Ambiguous entries (for example a
+\emph{Start Warp} entry with three similar candidates) would otherwise bias $\hat\pi$ towards whichever
+candidate wins ties. $\hat\pi$ is used in Eq.~\eqref{eq:score} to decide \emph{which} of several
+plausible candidates an entry claims, and it is reported to the analyst as an estimate of the observer's
+delay.
+
+\begin{algorithm}[t]
+\caption{\lara{}: lag-aware label re-alignment}
+\label{alg:lara}
+\small
+\begin{algorithmic}[1]
+\Require packets $(t_i,x_i)$, log $(\tau_j,e_j)$, classifier factory $\mathcal{F}$, $d_{\max}$, $T$, $\lambda$
+\State $C_j\gets\{i:\tau_j-d_{\max}\le t_i\le\tau_j\}$; $\hat\pi\gets\mathcal{U}[0,d_{\max}]$
+\State $P\gets$ \Call{CrossFit}{$\mathcal{F}$, soft labels $w_{ji}=1/|C_j|$}
+\For{$k=1,\dots,T$}
+  \State compute $s_{ji}$ (Eq.~\ref{eq:score}) for all $i\in C_j$
+  \State $a\gets$ greedy one-to-one assignment by decreasing $s_{ji}$
+  \State $\hat y\gets 0$; $\hat y_{a(j)}\gets e_j$ for all $j$ with lift $\ge\lambda$
+  \State $\hat\pi\gets$ smoothed histogram of $\tau_j-t_{a(j)}$ over unambiguous $j$
+  \State $P\gets$ \Call{CrossFit}{$\mathcal{F}$, hard labels $\hat y$}
+\EndFor
+\State \Return $\hat y$, $\hat\pi$ \Comment{train any final classifier on $\hat y$}
+\end{algorithmic}
+\end{algorithm}
+
+\textbf{Inner and final models.} The inner classifier is XGBoost~\cite{chen2016} on byte features,
+chosen because it was the most label-noise-robust model in both the base paper and Phase~1. \lara{}
+outputs labels, not a model, so the final classifier can be any model from the base paper's suite; we test
+five. We use $T=4$ iterations, after which label quality no longer changes (Fig.~\ref{fig:conv}).
+
+\textbf{Cost.} Building bags is $O(m\log n)$. Each iteration fits $B$ inner models and sorts
+$\sum_j|C_j|$ pairs; on our $\approx 33{,}000$-packet training folds a full run takes about $22$\,s on
+two CPU cores, roughly the cost of a dozen XGBoost fits. Inference is unchanged.
+
+\section{Experimental Setup}
+\label{sec:setup}
+\textbf{Dataset.} The authors' Artemis capture was not retrievable, so, as in Phase~1, we use our
+byte-exact synthetic Artemis capture: five sessions with different objectives (131\,min, $50{,}011$
+client-to-server packets), built from the community protocol documentation and labelled by a Scapy
+dissector, with the eight target events and instance rates of the base paper's Table~1. Payloads are
+right-padded to $44$\,bytes and encoded as bytes or bits with min-max scaling, exactly as in the base
+paper and Phase~1. The packet-level ground truth is known, which lets us measure alignment accuracy
+directly.
+
+\textbf{Protocol.} We use the base paper's three contiguous, unshuffled folds (train on two, test on one).
+Each annotation scenario is applied to the \emph{training} log only, and every model is tested against
+the true labels of the held-out fold. In the main lag grid, each (scenario, fold) uses three noise seeds, giving
+nine paired runs per cell. We report means and sample standard deviations (SD). Seeds reuse test packets and folds share training data, so these summaries are descriptive.
+
+\begin{table}[t]
+\centering
+\caption{Annotation scenarios, applied to training logs only. Delays in ms.}
+\label{tab:scen}
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\begin{tabular}{lll}
+\toprule
+Code & Observer delay $d$ & Mislabelling \\
+\midrule
+L1 Paper & $\mathcal{N}(450, 30^2)$, as in~\cite{rodda2024} & -- \\
+L2 High-var & $\max(\mathcal{N}(450, 150^2), 50)$ & -- \\
+L3 Ex-Gauss & $\mathcal{N}(350, 50^2)+\mathrm{Exp}(250)$ & -- \\
+L4 Slow & $\mathcal{N}(900, 60^2)$ & -- \\
+L5 Multi-obs & $\mathcal{N}(\mu_s, 60^2)$, $\mu_s{\in}\{300,..,900\}$ & -- \\
+N+L1, N+L3 & as L1 / L3 & FN 5, err.\ 5, FP 2\,\% \\
+\midrule
+\multicolumn{3}{l}{\footnotesize Event rates: 1.1/min (Fire Torpedo) to 94.5/min (Start Warp)~\cite{rodda2024}.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Annotation scenarios} (Table~\ref{tab:scen}). L1 is the base paper's lag model. L2 widens its
+spread five-fold. L3 uses an ex-Gaussian, the standard shape of human reaction
+times~\cite{ratcliff1979}, with a mean of $600$\,ms and a long right tail. L4 models a slower observer
+whose mean ($900$\,ms) differs from the base paper's assumption. L5 has a different observer in each of
+the five sessions. N+L1 and N+L3 apply the base paper's mislabelling model (FN $5\,\%$, confusion
+$5\,\%$, FP $2\,\%$) before the lag.
+
+\textbf{Alignment methods.} \emph{Naive join}: the base paper's rule, attach each entry to the most
+recent preceding packet. \emph{Shift 450\,ms}: subtract the base paper's assumed mean lag and attach to
+the nearest packet, the obvious fix a practitioner would try. \emph{Oracle shift}: the same, but
+subtracting the \emph{true} mean lag of the scenario, information unavailable in practice. \lara{}: ours,
+with the same hyperparameters ($d_{\max}=2$\,s, $T=4$, $\lambda=2$) in every scenario. We also compare
+with the base paper's \emph{window} remedy: multilabel XGBoost on windows of $W\in\{15,45\}$ packets
+(the best classical lagged-window model in Phase~1), trained on up to $20{,}000$ windows.
+
+\textbf{Classifiers and metrics.} The main experiments use XGBoost on byte features; DT, RF, linear SVM
+(bit features) and KNN use the base paper's Appendix~A hyperparameters. The primary metric is the base
+paper's per-packet $F_1^{\text{macro}}$ over nine classes. To compare with window models, we also convert
+per-packet predictions to window predictions (a window contains an event if any of its packets is
+predicted to carry it) and compute the per-window $F_1^{\text{macro}}$ over the eight events on
+\emph{all} test windows. We also report the training-label $F_1^{\text{macro}}$, i.e.\ how well each
+method's labels match the truth.
+
+\textbf{Implementation.} Python 3.13, scikit-learn 1.9~\cite{pedregosa2011}, XGBoost 3.4, NumPy 2.5; 2 CPU cores, 7\,GB RAM.
+All seeds derive from a global seed ($42$). The full grid takes about two hours.
+
+\section{Results}
+\label{sec:results}
+\subsection{Per-packet detection under lag}
+Table~\ref{tab:main} and Fig.~\ref{fig:main} give the main result. The base paper's naive join gives
+XGBoost only $13.7$--$22.7\,\%$ per-packet $F_1^{\text{macro}}$ in every lagged scenario, in line with
+Phase~1 ($22.3\,\%$ for byte-feature XGBoost under lag). Its training labels are mostly on the wrong packets: only
+$26$--$39\,\%$ of true events receive the right label (label $F_1^{\text{macro}}$ $19$--$33\,\%$). Shifting the log by the base paper's $450$\,ms works well
+when the observer really is a narrow $450$\,ms Gaussian (L1: $97.0\,\%$; N+L1: $95.1\,\%$), which is
+worth stating plainly: \emph{under the base paper's own lag model, a one-line shift recovers most of the
+loss.} The shift fails as soon as the observer differs. A wider spread (L2), the ex-Gaussian tail (L3) or
+a mixture of observers (L5) leave $45$--$55\,\%$, a slower observer leaves $18.6\,\%$ (L4), and lag plus
+mislabelling under the ex-Gaussian leaves $34.9\,\%$ (N+L3). Even the \emph{oracle} shift, told the true
+mean lag, reaches only $28.6$--$96.9\,\%$, because any fixed shift misplaces labels whenever the delay
+spread exceeds the inter-packet gap.
+
+\lara{} reaches $99.9$--$100.0\,\%$ in all five pure-lag scenarios and $98.9\,\%$ / $99.0\,\%$ with added
+mislabelling, with the same hyperparameters everywhere. It wins all nine paired runs against the best
+baseline in every scenario. The training
+labels it produces match the truth almost perfectly under pure lag (label $F_1^{\text{macro}}\ge 99\,\%$).
+With mislabelling they reach $94\,\%$, close to the ceiling that a log with $5\,\%$ missed events and
+$5\,\%$ confusions allows. Fig.~\ref{fig:conv} shows that the first E-step after the soft initialisation already lifts
+label quality from the naive join's $\approx 28\,\%$ to $91$--$100\,\%$ on average; the remaining EM
+iterations add up to three points.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{p2_main.pdf}
+\caption{Per-packet $F_1^{\text{macro}}$ of XGBoost trained on labels from each alignment method (mean
+and SD over 9 runs; numbers above the bars are \lara{}'s). Values are listed in
+Table~\ref{tab:main}.}
+\label{fig:main}
+\end{figure*}
+
+\input{tables/tab_main}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{p2_convergence.pdf}
+\caption{Training-label quality: the base paper's naive join, then each \lara{} E-step (mean over
+9 runs). The noisy-log scenarios plateau near the ceiling set by missed and confused events.}
+\label{fig:conv}
+\end{figure}
+
+\subsection{Recovering the observer's lag}
+Because \lara{} learns $\hat\pi$, it also tells the analyst \emph{how late} the observer is, which no
+baseline does. Table~\ref{tab:lag} and Fig.~\ref{fig:lag} compare the learned density with the true
+simulated delays. Medians are recovered within $2$\,ms in every scenario, and the ex-Gaussian's long right
+tail, the slow observer's $900$\,ms mode and the multi-observer mixture are all reproduced, although
+only about $8\,\%$ of entries are unambiguous enough to be used for estimation. One exception is
+honest to report: with mislabelling under L1, the estimated spread is inflated ($118$ vs.\ $30$\,ms),
+because invented log entries that survive abstention are matched to arbitrary packets in their bag; the
+median remains exact ($451$ vs.\ $450$\,ms). This does not hurt detection (Table~\ref{tab:main}).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{p2_lag.pdf}
+\caption{True simulated observer delays (grey histogram) and \lara{}'s learned lag density
+$\hat\pi$ (blue), fold 0, seed 0. The dashed line marks the base paper's 450\,ms assumption.}
+\label{fig:lag}
+\end{figure*}
+
+\input{tables/tab_lag}
+
+\subsection{Comparison with the base paper's window remedy}
+The base paper answers lag with per-window classification. Table~\ref{tab:window} and
+Fig.~\ref{fig:window} compare it, trained on four times more windows than in Phase~1, with \lara{}'s
+per-packet predictions aggregated into the same windows. The window model reaches $60.6$--$76.0\,\%$
+(below but approaching the base paper's $83.6\,\%$ on its own data), whereas \lara{} reaches
+$99.0$--$100.0\,\%$ at both window sizes. \lara{} therefore wins on the base paper's own window metric
+while also keeping per-packet resolution and the cheap single-packet model. Table~\ref{tab:compare} puts
+these numbers next to the base paper's.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{p2_window.pdf}
+\caption{Per-window $F_1^{\text{macro}}$ under each lag scenario: \lara{}'s per-packet predictions
+aggregated into windows, the base paper's window XGBoost trained on lagged window labels, and the naive
+join's per-packet predictions aggregated the same way (3 folds, seed 0).}
+\label{fig:window}
+\end{figure*}
+
+\input{tables/tab_window}
+
+\input{tables/tab_compare}
+
+\subsection{Other classifiers}
+\label{sec:models}
+\lara{} produces labels, so any classifier can be trained on them. Table~\ref{tab:models} repeats four
+scenarios with the rest of the base paper's suite. \lara{} gives the best result for every model in every
+scenario. More tellingly, each model lands at its \emph{own perfect-label score} from Phase~1: DT and RF
+reach $97$--$100\,\%$ (Phase~1 with perfect labels: $\approx 100\,\%$), linear SVM on bit features
+$94$--$96\,\%$ (Phase~1: $95.2\,\%$) and KNN on bytes $75$--$76\,\%$ (Phase~1: $75.6\,\%$). In other
+words, \lara{} removes the lag penalty entirely, and what remains is each model's own capacity limit.
+The SVM, which was the base paper's best lagged single-packet model, is also the least hurt by the naive
+join ($51$--$59\,\%$), consistent with the base paper's explanation that its strong regularisation
+resists noisy labels~\cite{rodda2024}.
+
+\input{tables/tab_models}
+
+\subsection{Ablations}
+\label{sec:ablation}
+Table~\ref{tab:ablation} compares variants on two pure-lag scenarios (L3, L5) and the
+noisiest scenario we ran with ablations (N+L1). The prototype changes both lift normalisation and the rejection rule (raw posterior threshold 0.2). Its macro-$F_1$ falls to about $44\,\%$, so the individual effects cannot be isolated.
+The other components matter little under pure lag and only modestly under mislabelling. In-sample
+posteriors cost $0.9$ points ($6$ label points). A single E-step costs $0.2$ points. Abstention mainly
+improves the \emph{labels} ($94$ vs.\ $77\,\%$ label $F_1^{\text{macro}}$), because invented and confused
+entries would otherwise be attached to real packets, but XGBoost is robust enough to that noise that test
+$F_1$ is unchanged ($99.1$ vs.\ $98.9\,\%$). The learned lag prior leaves accuracy unchanged, for the
+reason given in Section~\ref{sec:disc}.
+
+The bag width $d_{\max}$ is the one hyperparameter that needs care. Too small, and the true packet of
+late entries falls outside the bag: at $d_{\max}=1$\,s, about $8\,\%$ of L3's ex-Gaussian delays exceed
+the bound, label quality drops to $96\,\%$, and test $F_1$ degrades gracefully to $99.2\,\%$. Too
+large is worse. At $d_{\max}=4$\,s, a \emph{Start Warp} bag (about $100$ events per minute in our data) overlaps
+more than a dozen other \emph{Start Warp} bags, so almost every packet in the capture sits in some
+\emph{Start Warp} bag. The soft labels then carry no contrast, the best lift of a \emph{Start Warp} candidate cannot reach
+$\lambda=2$ (its ceiling is $1/\hat\rho\approx 3.8$), most of these entries are abstained on, and the class
+is lost ($86$--$90\,\%$ overall). Under mislabelling the effect starts earlier: N+L1 already drops
+to $90.0\,\%$ at $d_{\max}=3$\,s, with one fold failing. $d_{\max}$ should therefore be an upper bound on human reaction time
+($1.5$--$2$\,s), not an arbitrarily safe value. A class-dependent threshold would remove this failure;
+we leave it to future work.
+
+\input{tables/tab_ablation}
+
+\section{Discussion}
+\label{sec:disc}
+\textbf{Why does \lara{} work so well here?} Two properties of the setting make the latent alignment
+identifiable. First, each event is carried by one packet whose payload is distinctive \emph{for that
+event}, so the classifier can tell the right candidate from unrelated ones once it has seen the event
+a few dozen times. Second, when an entry has several plausible candidates, they are almost always packets
+of the \emph{same} event (other \emph{Start Warp} packets, say), so the packet labels come out right
+whichever candidate the entry claims. This is why the learned lag prior barely changes detection
+accuracy (Table~\ref{tab:ablation}), even though it is what makes the lag \emph{estimate} possible.
+The base paper's join uses neither the payload evidence nor the bag, and a fixed shift uses only the
+timing.
+
+\textbf{When is a shift enough?} If the observer's delay is narrow compared with the inter-packet gap
+and its mean is known, a shift is nearly as good (L1). In practice neither is known in advance: human
+reaction times are right-skewed and vary between and within people~\cite{ratcliff1979,tejo2019}, and in
+our scenarios the gap between the $450$-ms shift and \lara{} grows from $3$ points (L1) to $64$ points (N+L3) and
+$81$ points (L4). \lara{} also \emph{measures} the delay, which can be used to check the assumption.
+
+\textbf{Per packet or per window?} The base paper chose windows because single-packet labels were
+unreliable under lag. Once labels are re-aligned, the per-packet model is both more accurate and
+simpler: it uses a $44$-dimensional input instead of $W\times 44$, keeps exact timing, and can still be
+aggregated into windows when an analyst wants them (Table~\ref{tab:window}).
+
+\textbf{Negative and inconclusive findings.} With noise-free logs every alignment method gives the same
+labels, so \lara{} offers nothing there. Under the base paper's exact lag model, its advantage over a
+correctly guessed shift is small ($+3.0$ points). Its lag-spread estimate is biased when the log contains
+invented events.
+
+\section{Limitations and Threats to Validity}
+\textbf{External validity.} All results use our synthetic Artemis replica, because the authors' capture
+was unavailable; the ICS-Flow~\cite{dehlaghi2023} and X-CANIDS~\cite{jeong2024} datasets, on which the base
+paper validated its models, were not used (their downloads are account-gated and lack observer logs). In our generator an event is a
+deterministic function of one packet's payload, which is the most favourable case for alignment. Real
+protocols may encode an event across several packets (for example a Modbus request and response) or
+make it depend on device state, which would weaken the classifier's evidence and therefore the EM loop.
+The near-perfect absolute scores should be read as an upper bound; the \emph{relative} ordering of
+methods, and the failure of shift corrections under realistic lag, are the transferable findings.
+
+\textbf{Construct validity.} The annotation scenarios are simulations. We chose them from the
+reaction-time literature~\cite{ratcliff1979}, but real observers may also log early, skip bursts of
+events, or drift over a session. \lara{} assumes $0\le d\le d_{\max}$. The ablation shows graceful
+degradation when some delays exceed $d_{\max}$, but a real failure for a very frequent event when
+$d_{\max}$ is set much larger than human reaction times (Section~\ref{sec:ablation}). The code supports two-sided bags
+($d_{\min}<0$), but we have not evaluated them.
+
+\textbf{Internal validity.} All methods see exactly the same noisy log per (scenario, fold, seed);
+test folds are never touched by the simulated observer; we split contiguous packets, as in
+the base paper. \lara{}'s hyperparameters were fixed after two prototype runs on L1, fold 0 (the
+first, without lift, motivated the lift), and were not tuned per scenario. These comparisons are exploratory and use a single synthetic capture.
+
+\textbf{Conclusion validity and scope.} We compare with the base paper's \emph{methods} re-run on our
+data, not with its numbers. We did not combine \lara{} with the deep window models of Phase~1, whose
+CPU-only training was already unstable.
+
+\section{Conclusion and Future Work}
+Simulated observer lag sharply reduced packet-level accuracy in our synthetic experiments.
+\lara{} estimates the source packet for each logged event by treating the alignment as multiple-instance learning with a learned reaction-time prior. On a
+byte-exact Artemis replica and seven annotation scenarios, it restores near-perfect-label accuracy,
+outperforms shift corrections (including an oracle) and the base paper's window remedy, works with every
+classifier we tried, and estimates the observer's lag as a by-product. Future work should validate
+\lara{} on the authors' Artemis capture and on ICS datasets with real human logs, extend it to events
+spread over several packets (bags of packet \emph{sequences}), to two-sided and drifting delays, and to
+online use, where the lag estimate could be updated as an analyst keeps logging.
+
+
+\bibliographystyle{IEEEtran}
+\begin{thebibliography}{99}
+\small
+\bibitem{rodda2024} M.~Rodda, A.~Chambers, and A.~Rohl, ``Robust automated event detection from machine-learning analysis of network data,'' \emph{Procedia Computer Science}, vol.~246, pp.~1619--1629, 2024 (KES 2024), doi:10.1016/j.procs.2024.09.635.
+\bibitem{wang2015} Z.~Wang, ``The applications of deep learning on traffic identification,'' in \emph{Black Hat USA}, 2015.
+\bibitem{lotfollahi2020} M.~Lotfollahi, M.~Jafari Siavoshani, R.~Shirali Hossein Zade, and M.~Saberian, ``Deep packet: A novel approach for encrypted traffic classification using deep learning,'' \emph{Soft Computing}, vol.~24, pp.~1999--2012, 2020.
+\bibitem{arp2022} D.~Arp, E.~Quiring, F.~Pendlebury, A.~Warnecke, F.~Pierazzi, C.~Wressnegger, L.~Cavallaro, and K.~Rieck, ``Dos and don'ts of machine learning in computer security,'' in \emph{Proc. 31st USENIX Security Symposium}, 2022, pp.~3971--3988.
+\bibitem{frenay2014} B.~Fr\'enay and M.~Verleysen, ``Classification in the presence of label noise: A survey,'' \emph{IEEE Trans. Neural Netw. Learn. Syst.}, vol.~25, no.~5, pp.~845--869, 2014.
+\bibitem{song2023} H.~Song, M.~Kim, D.~Park, Y.~Shin, and J.-G. Lee, ``Learning from noisy labels with deep neural networks: A survey,'' \emph{IEEE Trans. Neural Netw. Learn. Syst.}, vol.~34, no.~11, pp.~8135--8153, 2023.
+\bibitem{han2018} B.~Han, Q.~Yao, X.~Yu, G.~Niu, M.~Xu, W.~Hu, I.~Tsang, and M.~Sugiyama, ``Co-teaching: Robust training of deep neural networks with extremely noisy labels,'' in \emph{Advances in Neural Information Processing Systems (NeurIPS)}, 2018.
+\bibitem{northcutt2021} C.~Northcutt, L.~Jiang, and I.~Chuang, ``Confident learning: Estimating uncertainty in dataset labels,'' \emph{Journal of Artificial Intelligence Research}, vol.~70, pp.~1373--1411, 2021.
+\bibitem{dietterich1997} T.~G. Dietterich, R.~H. Lathrop, and T.~Lozano-P\'erez, ``Solving the multiple instance problem with axis-parallel rectangles,'' \emph{Artificial Intelligence}, vol.~89, no.~1--2, pp.~31--71, 1997.
+\bibitem{carbonneau2018} M.-A. Carbonneau, V.~Cheplygina, E.~Granger, and G.~Gagnon, ``Multiple instance learning: A survey of problem characteristics and applications,'' \emph{Pattern Recognition}, vol.~77, pp.~329--353, 2018.
+\bibitem{andrews2002} S.~Andrews, I.~Tsochantaridis, and T.~Hofmann, ``Support vector machines for multiple-instance learning,'' in \emph{Advances in Neural Information Processing Systems 15 (NIPS)}, 2002.
+\bibitem{viola2005} P.~Viola, J.~C. Platt, and C.~Zhang, ``Multiple instance boosting for object detection,'' in \emph{Advances in Neural Information Processing Systems 18 (NIPS)}, 2005.
+\bibitem{dempster1977} A.~P. Dempster, N.~M. Laird, and D.~B. Rubin, ``Maximum likelihood from incomplete data via the EM algorithm,'' \emph{Journal of the Royal Statistical Society: Series B}, vol.~39, no.~1, pp.~1--38, 1977.
+\bibitem{graves2006} A.~Graves, S.~Fern\'andez, F.~Gomez, and J.~Schmidhuber, ``Connectionist temporal classification: Labelling unsegmented sequence data with recurrent neural networks,'' in \emph{Proc. 23rd Int. Conf. Machine Learning (ICML)}, 2006, pp.~369--376.
+\bibitem{nagaraj2024} S.~Nagaraj, W.~Gerych, S.~Tonekaboni, A.~Goldenberg, B.~Ustun, and T.~Hartvigsen, ``Learning under temporal label noise,'' arXiv:2402.04398, 2024.
+\bibitem{ma2023} P.~Ma, Z.~Liu, J.~Zheng, L.~Wang, and Q.~Ma, ``CTW: Confident time-warping for time-series label-noise learning,'' in \emph{Proc. 32nd Int. Joint Conf. Artificial Intelligence (IJCAI)}, 2023.
+\bibitem{yamagata2023} T.~Yamagata, E.~L. Tonkin, B.~Arana Sanchez, I.~Craddock, M.~Perello Nieto, R.~Santos-Rodriguez, W.~Yang, and P.~Flach, ``When the ground truth is not true: Modelling human biases in temporal annotations,'' arXiv:2302.02706, 2023.
+\bibitem{hong2026} Q.~Hong, C.~Bian, X.~Zhou, X.~Li, Y.~Li, and Z.~Zeng, ``Lost in time? A meta-learning framework for time-shift-tolerant physiological signal transformation,'' arXiv:2511.21500, 2025.
+\bibitem{ratcliff1979} R.~Ratcliff, ``Group reaction time distributions and an analysis of distribution statistics,'' \emph{Psychological Bulletin}, vol.~86, no.~3, pp.~446--461, 1979.
+\bibitem{tejo2019} M.~Tejo, H.~Araya, S.~Niklitschek-Soto, and F.~Marmolejo-Ramos, ``Theoretical models of reaction times arising from simple-choice tasks,'' \emph{Cognitive Neurodynamics}, vol.~13, pp.~409--416, 2019.
+\bibitem{chen2016} T.~Chen and C.~Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD Int. Conf. Knowledge Discovery and Data Mining}, 2016, pp.~785--794.
+\bibitem{pedregosa2011} F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{Journal of Machine Learning Research}, vol.~12, pp.~2825--2830, 2011.
+\bibitem{dehlaghi2023} A.~Dehlaghi-Ghadim, M.~H. Moghadam, A.~Balador, and H.~Hansson, ``Anomaly detection dataset for industrial control systems,'' arXiv:2305.09678, 2023.
+\bibitem{jeong2024} S.~Jeong, S.~Lee, S.~Lee, and H.~K. Kim, ``X-CANIDS: Signal-aware explainable intrusion detection system for controller area network-based in-vehicle network,'' \emph{IEEE Trans. Veh. Technol.}, vol.~73, pp.~3230--3246, 2024.
+\end{thebibliography}
+
+\end{document}
